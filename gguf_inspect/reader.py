@@ -426,12 +426,13 @@ def _parse_stream(fh: BinaryIO, size: int, label: str) -> GgufFile:
                 f"tensor table implies {implied} bytes of payload but only {available} are present "
                 f"({implied - available} bytes short; truncated download?)"
             )
-        ends = [t.offset + t.nbytes for t in tensors if t.nbytes is not None]
-        if ends and max(ends) > available:
-            warnings.append(
-                f"a tensor ends at payload byte {max(ends)} but only {available} "
-                "bytes follow the header"
-            )
+        else:
+            ends = [t.offset + t.nbytes for t in tensors if t.nbytes is not None]
+            if ends and max(ends) > available:
+                warnings.append(
+                    f"a tensor ends at payload byte {max(ends)} but only {available} "
+                    "bytes follow the header"
+                )
     return gguf
 
 
