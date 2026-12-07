@@ -195,8 +195,28 @@ class TensorInfo:
 
 
 @dataclass
+class ShardInfo:
+    """One member of a split GGUF series (``model-00001-of-00002.gguf``)."""
+
+    index: int
+    total: int
+    path: str
+    present: bool = True
+    size: int = 0
+    tensor_count: int = 0
+    parameters: int = 0
+    payload_bytes: int = 0
+    payload_available: int = 0
+
+
+@dataclass
 class GgufFile:
-    """A parsed GGUF header, metadata table and tensor table."""
+    """A parsed GGUF header, metadata table and tensor table.
+
+    When ``shards`` is set the file is a *merged* view of a split GGUF series: the tensor
+tables of every present shard are concatenated, ``file_size`` is the sum of the shard
+sizes and ``data_offset`` the sum of their header sizes.
+    """
 
     path: str
     file_size: int
@@ -208,6 +228,9 @@ class GgufFile:
     data_offset: int
     alignment: int
     warnings: List[str] = field(default_factory=list)
+    shards: Optional[List[ShardInfo]] = None
+    shard_total: Optional[int] = None
+    payload_available_override: Optional[int] = None
 
     def __post_init__(self) -> None:
         self._kv_map: Dict[str, KV] = {}
@@ -248,7 +271,13 @@ class GgufFile:
 
     @property
     def payload_available(self) -> int:
+        if self.payload_available_override is not None:
+            return self.payload_available_override
         return max(0, self.file_size - self.data_offset)
+
+    @property
+    def is_sharded(self) -> bool:
+        return bool(self.shards)
 
     @property
     def has_unknown_types(self) -> bool:

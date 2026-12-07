@@ -66,6 +66,59 @@ counts.
 `gguf-inspect` parses only the container. A 40 GB file is inspected as fast as the OS can page
 in its few megabytes of metadata.
 
+## Split GGUF files
+
+`llama.cpp`'s `gguf-split` writes a model as numbered shards
+(`model-00001-of-00002.gguf`, ...). Each shard is a valid GGUF container that holds only its
+share of the tensor table, so inspecting one shard alone reports a fraction of the model.
+Point `gguf-inspect` at any shard and it finds its siblings in the same directory and reports
+the whole model:
+
+```console
+$ gguf-inspect examples/tiny-llama-demo-q4_k_m-split-00001-of-00002.gguf
+examples/tiny-llama-demo-q4_k_m-split-00001-of-00002.gguf  (GGUF v3)
+
+Model
+  architecture        llama
+  name                tiny-llama-demo (Q4_K_M, split)
+  parameters          1,377,536  (~1.38M)
+  ...
+
+File
+  size                894.3 KiB
+  tensor payload      868.2 KiB (21 tensors)
+  header + table      26.1 KiB (32-byte alignment)
+  metadata keys       24
+
+Shards  (2 of 2 present)
+#  file                                                   size  tensors  parameters
+1  tiny-llama-demo-q4_k_m-split-00001-of-00002.gguf  467.2 KiB       12     754,432
+2  tiny-llama-demo-q4_k_m-split-00002-of-00002.gguf  427.1 KiB        9     623,104
+   total                                             894.3 KiB       21   1,377,536
+
+Quantization
+type   tensors   elements      bytes  byte share
+Q4_K        11    950,272  522.0 KiB       60.1%
+Q6_K         5    425,984  341.2 KiB       39.3%
+F32          5      1,280    5.0 KiB        0.6%
+total       21  1,377,536  868.2 KiB      100.0%
+  weighted average: 5.16 bits per weight
+```
+
+- Merging is automatic when the file name matches `*-0000N-of-0000M.gguf`.
+- `--no-shards` inspects only the shard you named, for when you want that one file's header.
+- `--shards` (alias `--follow-shards`) asks for merging explicitly; on a name that is not a
+  split shard it says so and reads the file alone.
+- Missing shards do not hide the report: `1 of 3 shard(s) are missing (00002)` is printed and
+  every total covers the present shards only.
+- Metadata comes from the first present shard. A key that differs between shards, a duplicate
+  tensor name, a mismatched `split.count` / `split.no`, or mixed GGUF versions produce a
+  warning instead of silent arithmetic.
+- `--json` carries a `shards` object with `total`, `present`, `missing` and a per-shard
+  `size` / `tensors` / `parameters` breakdown.
+- `diff` merges both sides, so `diff a-00001-of-00002.gguf b-00001-of-00003.gguf` compares two
+  whole models and warns when their shard counts differ.
+
 ## Compare two files
 
 ```console
@@ -145,6 +198,8 @@ this gate catches that before the model reaches users.
   `string`, and arrays of those types.
 - The full tensor info table: name, dimensions, GGML type and payload offset.
 - `general.alignment` (default 32) is honoured when locating the tensor data.
+- Split GGUF series (`*-00001-of-00002.gguf`) are merged into one view; when present,
+  `split.no`, `split.count` and `split.tensors.count` are checked against the file names.
 
 ## Caveats and limits
 
@@ -165,8 +220,10 @@ this gate catches that before the model reaches users.
   `{%`/`%}` and looks for `messages` / `add_generation_prompt`. A truncated template inside a
   string literal, or an unknown filter, is not detected.
 - **Completeness warnings are heuristics.** A file shorter than the tensor table implies is
-  flagged as probably truncated; a file padded with trailing bytes is not. `.gguf` split files
-  (`-00001-of-00002.gguf`) are inspected one shard at a time and will look truncated.
+  flagged as probably truncated; a file padded with trailing bytes is not. Split files are
+  merged automatically by name, and a missing shard is reported with totals limited to the
+  present shards. A shard series renamed away from the `-0000N-of-0000M` pattern is not
+  detected, although a `split.count` metadata key still triggers a warning.
 - **Whole metadata tables are parsed in memory.** Tokenizer arrays of a 128k vocab cost a few
   megabytes; that is fine everywhere, but it is not a streaming API.
 - Not a replacement for `llama.cpp`'s `gguf-dump`/`gguf-py` when you need to touch weights,
@@ -183,6 +240,10 @@ python examples/make_examples.py
 
 They exist so the output above is reproducible and the test-suite has something realistic to
 point at. Do not try to run them as models.
+
+The same command also writes `tiny-llama-demo-q4_k_m-split-00001-of-00002.gguf` and
+`...-00002-of-00002.gguf`, a two-shard split of the Q4_K_M fixture, so the split-GGUF example
+above can be re-run and diffed against the single-file build.
 
 ## License
 

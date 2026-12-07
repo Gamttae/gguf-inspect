@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from .reader import KV, GgufFile
+from .reader import KV, GgufFile, ShardInfo
 
 CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
 TOKENS_KEY = "tokenizer.ggml.tokens"
@@ -169,6 +169,20 @@ class ModelSummary:
     )
     warnings: List[str] = field(default_factory=list)
     unknown_types: List[str] = field(default_factory=list)
+    shards: List[ShardInfo] = field(default_factory=list)
+    shard_total: Optional[int] = None
+
+    @property
+    def is_sharded(self) -> bool:
+        return bool(self.shards)
+
+    @property
+    def missing_shards(self) -> List[int]:
+        return [shard.index for shard in self.shards if not shard.present]
+
+    @property
+    def present_shards(self) -> List[ShardInfo]:
+        return [shard for shard in self.shards if shard.present]
 
 
 def _arch(gguf: GgufFile) -> Optional[str]:
@@ -233,6 +247,8 @@ def summarize(gguf: GgufFile) -> ModelSummary:
         chat_template=analyze_chat_template(gguf),
         warnings=list(gguf.warnings),
         unknown_types=unknown,
+        shards=list(gguf.shards or []),
+        shard_total=gguf.shard_total,
     )
 
 

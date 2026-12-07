@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import os
 
-from gguf_inspect import read_file
+from gguf_inspect import read_file, read_model
 from gguf_inspect.diff import diff_models
 from gguf_inspect.summary import summarize
 
 EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
 Q4 = os.path.join(EXAMPLES, "tiny-llama-demo-q4_k_m.gguf")
 Q8 = os.path.join(EXAMPLES, "tiny-llama-demo-q8_0.gguf")
+SPLIT_1 = os.path.join(EXAMPLES, "tiny-llama-demo-q4_k_m-split-00001-of-00002.gguf")
+SPLIT_2 = os.path.join(EXAMPLES, "tiny-llama-demo-q4_k_m-split-00002-of-00002.gguf")
 
 
 def test_example_files_are_committed():
@@ -46,3 +48,27 @@ def test_example_payload_is_complete():
     gguf = read_file(Q4)
     assert gguf.payload_available >= gguf.payload_bytes
     assert gguf.warnings == []
+
+
+def test_split_example_files_are_committed():
+    assert os.path.getsize(SPLIT_1) > 1000
+    assert os.path.getsize(SPLIT_2) > 1000
+
+
+def test_split_examples_merge_to_the_single_file():
+    merged = read_model(SPLIT_1)
+    single = read_file(Q4)
+    assert merged.is_sharded is True
+    assert merged.shard_total == 2
+    assert [shard.index for shard in merged.shards] == [1, 2]
+    assert merged.parameters == single.parameters
+    assert merged.payload_bytes == single.payload_bytes
+    assert len(merged.tensors) == len(single.tensors)
+    assert merged.warnings == []
+
+
+def test_each_split_example_is_complete_on_its_own():
+    for path in (SPLIT_1, SPLIT_2):
+        gguf = read_file(path)
+        assert gguf.payload_available >= gguf.payload_bytes
+        assert gguf.warnings == []

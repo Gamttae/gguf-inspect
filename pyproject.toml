@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gguf-inspect"
-version = "0.1.0"
+version = "0.1.1"
 description = "Zero-dependency pure-Python GGUF (v2/v3) inspector and diff CLI: headers, metadata, chat templates and per-tensor quantization breakdown in milliseconds"
 readme = "README.md"
 requires-python = ">=3.9"

@@ -39,6 +39,10 @@ def u32(number: int) -> bytes:
     return value(4, struct.pack("<I", number))
 
 
+def u16(number: int) -> bytes:
+    return value(2, struct.pack("<H", number))
+
+
 def f32(number: float) -> bytes:
     return value(6, struct.pack("<f", number))
 
@@ -58,8 +62,8 @@ def nbytes(elements: int, type_name: str) -> int:
     return -(-elements // block) * size
 
 
-def build(path: str, name: str, quant: dict, template: str, vocab_size: int = 512) -> None:
-    n_embd, n_ff, n_heads, n_heads_kv, n_blocks, n_ctx = 256, 512, 8, 2, 2, 2048
+def model_tensors(quant: dict, vocab_size: int = 512):
+    n_embd, n_ff, n_heads, n_heads_kv, n_blocks = 256, 512, 8, 2, 2
     head_dim = n_embd // n_heads
 
     tensors = [("token_embd.weight", (n_embd, vocab_size), quant["emb"])]
@@ -79,30 +83,26 @@ def build(path: str, name: str, quant: dict, template: str, vocab_size: int = 51
         )
     tensors.append(("output_norm.weight", (n_embd,), "F32"))
     tensors.append(("output.weight", (n_embd, vocab_size), quant["output"]))
+    return tensors, n_embd, n_ff, n_heads, n_heads_kv, n_blocks, 2048
 
+
+def model_kvs(name: str, quant: dict, template: str, vocab_size: int = 512):
     tokens = ["<unk>", "<s>", "</s>"] + [f"<0x{i:02X}>" for i in range(vocab_size - 3)]
     scores = [0.0] + [-float(i) for i in range(1, vocab_size)]
     token_types = [2, 3, 3] + [1] * (vocab_size - 3)
-
-    header = bytearray()
-    header += b"GGUF"
-    header += struct.pack("<I", 3)
-    header += struct.pack("<Q", len(tensors))
-    header += struct.pack("<Q", 21)
-
-    kvs = [
+    return [
         ("general.architecture", strv("llama")),
         ("general.name", strv(name)),
         ("general.description", strv("Synthetic zero-filled fixture; not a real model.")),
         ("general.quantization_version", u32(2)),
         ("general.file_type", u32(15 if quant["emb"] == "Q4_K" else 7)),
         ("general.alignment", u32(ALIGNMENT)),
-        ("llama.context_length", u32(n_ctx)),
-        ("llama.embedding_length", u32(n_embd)),
-        ("llama.feed_forward_length", u32(n_ff)),
-        ("llama.block_count", u32(n_blocks)),
-        ("llama.attention.head_count", u32(n_heads)),
-        ("llama.attention.head_count_kv", u32(n_heads_kv)),
+        ("llama.context_length", u32(2048)),
+        ("llama.embedding_length", u32(256)),
+        ("llama.feed_forward_length", u32(512)),
+        ("llama.block_count", u32(2)),
+        ("llama.attention.head_count", u32(8)),
+        ("llama.attention.head_count_kv", u32(2)),
         ("llama.rope.freq_base", f32(10000.0)),
         ("tokenizer.ggml.model", strv("llama")),
         ("tokenizer.ggml.tokens", array(8, [string(t) for t in tokens])),
@@ -116,6 +116,14 @@ def build(path: str, name: str, quant: dict, template: str, vocab_size: int = 51
         ("tokenizer.ggml.unknown_token_id", u32(0)),
         ("tokenizer.chat_template", strv(template)),
     ]
+
+
+def write_container(path: str, kvs, tensors) -> None:
+    header = bytearray()
+    header += b"GGUF"
+    header += struct.pack("<I", 3)
+    header += struct.pack("<Q", len(tensors))
+    header += struct.pack("<Q", len(kvs))
     for key, blob in kvs:
         header += string(key) + blob
 
@@ -142,6 +150,45 @@ def build(path: str, name: str, quant: dict, template: str, vocab_size: int = 51
         for payload in payloads:
             handle.write(payload)
     print(f"wrote {path} ({os.path.getsize(path):,} bytes)")
+
+
+def build(path: str, name: str, quant: dict, template: str, vocab_size: int = 512) -> None:
+    tensors, *_ = model_tensors(quant, vocab_size)
+    kvs = model_kvs(name, quant, template, vocab_size)
+    write_container(path, kvs, tensors)
+
+
+def tensor_bytes(tensor) -> int:
+    elements = 1
+    for dim in tensor[1]:
+        elements *= dim
+    return nbytes(elements, tensor[2])
+
+
+def build_split(
+    prefix: str, name: str, quant: dict, template: str, total: int = 2, vocab_size: int = 512
+) -> None:
+    """Write a split GGUF series: every shard is a complete container of its own."""
+    tensors, *_ = model_tensors(quant, vocab_size)
+    grand_total = sum(tensor_bytes(tensor) for tensor in tensors)
+    target = grand_total / total
+    groups = [[] for _ in range(total)]
+    part = 0
+    running = 0
+    for tensor in tensors:
+        groups[part].append(tensor)
+        running += tensor_bytes(tensor)
+        if part < total - 1 and running >= target * (part + 1):
+            part += 1
+    for index, group in enumerate(groups, start=1):
+        extra = [
+            ("split.no", u16(index - 1)),
+            ("split.count", u16(total)),
+            ("split.tensors.count", u16(len(tensors))),
+        ]
+        kvs = model_kvs(name, quant, template, vocab_size) + extra
+        path = f"{prefix}-{index:05d}-of-{total:05d}.gguf"
+        write_container(path, kvs, group)
 
 
 def main() -> int:
@@ -179,6 +226,20 @@ def main() -> int:
             "output": "Q8_0",
         },
         template,
+    )
+    build_split(
+        os.path.join(here, "tiny-llama-demo-q4_k_m-split"),
+        "tiny-llama-demo (Q4_K_M, split)",
+        {
+            "emb": "Q4_K",
+            "attn": "Q4_K",
+            "v": "Q6_K",
+            "ffn": "Q4_K",
+            "down": "Q6_K",
+            "output": "Q6_K",
+        },
+        template,
+        total=2,
     )
     return 0
 

@@ -77,6 +77,25 @@ def diff_models(before: GgufFile, after: GgufFile) -> GgufDiff:
     diff.architecture_changed = summary_a.architecture != summary_b.architecture
     if summary_a.version != summary_b.version:
         diff.warnings.append(f"GGUF versions differ: v{summary_a.version} vs v{summary_b.version}")
+    if summary_a.is_sharded or summary_b.is_sharded:
+        if summary_a.shard_total != summary_b.shard_total:
+            diff.warnings.append(
+                "shard counts differ: {} vs {}".format(
+                    summary_a.shard_total or "single file", summary_b.shard_total or "single file"
+                )
+            )
+        if summary_a.missing_shards:
+            diff.warnings.append(
+                "before: shard(s) {} missing".format(
+                    ", ".join(str(index) for index in summary_a.missing_shards)
+                )
+            )
+        if summary_b.missing_shards:
+            diff.warnings.append(
+                "after: shard(s) {} missing".format(
+                    ", ".join(str(index) for index in summary_b.missing_shards)
+                )
+            )
 
     keys = sorted(set(before.kv_map) | set(after.kv_map))
     for key in keys:

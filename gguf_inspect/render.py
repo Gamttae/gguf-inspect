@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -77,6 +78,51 @@ def _field(lines: List[str], label: str, value: str) -> None:
     lines.append(f"  {label:<19} {value}")
 
 
+def _render_shards(lines: List[str], summary: ModelSummary) -> None:
+    """The Shards table for a merged split GGUF series."""
+    if not summary.is_sharded:
+        return
+    total = summary.shard_total or len(summary.shards)
+    present = len(summary.present_shards)
+    lines.append("")
+    lines.append(f"Shards  ({present} of {total} present)")
+    rows: List[Sequence[str]] = []
+    for shard in summary.shards:
+        name = os.path.basename(shard.path)
+        if shard.present:
+            rows.append(
+                [
+                    str(shard.index),
+                    name,
+                    human_bytes(shard.size),
+                    commas(shard.tensor_count),
+                    commas(shard.parameters),
+                ]
+            )
+        else:
+            rows.append([str(shard.index), name, "(missing)", "-", "-"])
+    rows.append(
+        [
+            "",
+            "total",
+            human_bytes(summary.file_size),
+            commas(summary.tensor_count),
+            commas(summary.parameters),
+        ]
+    )
+    lines.extend(
+        _table(
+            ["#", "file", "size", "tensors", "parameters"],
+            rows,
+            ["right", "left", "right", "right", "right"],
+        )
+    )
+    missing = summary.missing_shards
+    if missing:
+        listed = ", ".join(str(index) for index in missing)
+        lines.append(f"  ! shard(s) {listed} missing; totals cover the present shards only")
+
+
 def _head_value(head: Any, head_kv: Any) -> str:
     if head is None and head_kv is None:
         return ""
@@ -142,6 +188,7 @@ def render_inspect(
         )
     _field(lines, "header + table", header_line)
     _field(lines, "metadata keys", commas(summary.kv_count))
+    _render_shards(lines, summary)
     lines.append("")
 
     lines.append("Quantization")
@@ -355,6 +402,29 @@ def template_to_json(template) -> Dict[str, Any]:
     }
 
 
+def shards_to_json(summary: ModelSummary) -> Optional[Dict[str, Any]]:
+    if not summary.is_sharded:
+        return None
+    return {
+        "total": summary.shard_total,
+        "present": len(summary.present_shards),
+        "missing": summary.missing_shards,
+        "files": [
+            {
+                "index": shard.index,
+                "path": shard.path,
+                "present": shard.present,
+                "size": shard.size,
+                "tensors": shard.tensor_count,
+                "parameters": shard.parameters,
+                "payload_bytes": shard.payload_bytes,
+                "payload_available": shard.payload_available,
+            }
+            for shard in summary.shards
+        ],
+    }
+
+
 def inspect_json(
     gguf: GgufFile,
     summary: ModelSummary,
@@ -375,6 +445,7 @@ def inspect_json(
             "alignment": gguf.alignment,
         },
         "model": summary_to_json(summary),
+        "shards": shards_to_json(summary),
         "quantization": {
             "bits_per_weight": summary.bits_per_weight,
             "payload_bytes": summary.payload_bytes,
@@ -425,6 +496,15 @@ def render_diff(diff) -> str:
     bpw_a = f"{before.bits_per_weight:.2f}" if before.bits_per_weight else "?"
     bpw_b = f"{after.bits_per_weight:.2f}" if after.bits_per_weight else "?"
     _field(lines, "bits per weight", f"{bpw_a} -> {bpw_b}")
+    if before.is_sharded or after.is_sharded:
+        before_total = before.shard_total or len(before.shards) or 1
+        after_total = after.shard_total or len(after.shards) or 1
+        _field(
+            lines,
+            "shards",
+            f"{len(before.present_shards) or 1}/{before_total} -> "
+            f"{len(after.present_shards) or 1}/{after_total}",
+        )
     lines.append("")
 
     counts = [len(diff.changed_kv), len(diff.added_kv), len(diff.removed_kv)]
@@ -506,12 +586,14 @@ def diff_json(diff, version: str = "0.0.0") -> Dict[str, Any]:
             "gguf_version": diff.before.version,
             "file_size": diff.before.file_size,
             "model": summary_to_json(diff.before),
+            "shards": shards_to_json(diff.before),
         },
         "after": {
             "path": diff.after.path,
             "gguf_version": diff.after.version,
             "file_size": diff.after.file_size,
             "model": summary_to_json(diff.after),
+            "shards": shards_to_json(diff.after),
         },
         "architecture_changed": diff.architecture_changed,
         "kv_changes": [
